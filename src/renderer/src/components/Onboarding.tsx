@@ -4,7 +4,7 @@ import logo from '../assets/logo.png'
 import { useState } from 'react'
 import { WHISPER_BINARIES, whisperModel } from '@shared/whisperModels'
 import { aiReady, useApp } from '../lib/store'
-import { AiTab, formatBytes } from './SettingsModal'
+import { AiTab, CloudSpeechSection, formatBytes } from './SettingsModal'
 import { Button, Modal, TextInput } from './ui'
 
 const STEPS = ['Welcome', 'Transcription', 'AI notes'] as const
@@ -14,9 +14,28 @@ function TranscriptionStep() {
   const model = useApp((s) => s.view!.settings.transcription.model)
   const toast = useApp((s) => s.toast)
   const info = whisperModel(model)
+  const view = useApp((s) => s.view!)
+  const update = useApp((s) => s.updateSettings)
+  const cloud = view.settings.transcription.engine === 'cloud'
   const ready = !!whisper?.binary && whisper.installedModels.includes(model)
   const total = (whisper?.binary ? 0 : WHISPER_BINARIES[whisper?.gpu ? 'cuda' : 'cpu'].size) + (whisper?.installedModels.includes(model) ? 0 : info.size)
   const dl = whisper?.download
+  if (cloud) {
+    return (
+      <div>
+        <h2 className="serif text-[26px]">Transcription with your own API key</h2>
+        <p className="mt-2 text-[13.5px] leading-relaxed text-muted">
+          Your laptop doesn't need to run a speech model: audio goes to the provider you pick and comes back as text. Telling speakers apart still happens on this computer.
+        </p>
+        <div className="mt-4 rounded-xl border border-edge bg-card px-4">
+          <CloudSpeechSection />
+        </div>
+        <button className="mt-3 text-[12.5px] font-medium text-accent underline" onClick={() => void update({ transcription: { engine: 'local' } })}>
+          Transcribe on this computer instead
+        </button>
+      </div>
+    )
+  }
   return (
     <div>
       <h2 className="serif text-[26px]">Private, on-device transcription</h2>
@@ -59,6 +78,11 @@ function TranscriptionStep() {
           {whisper?.error && <div className="mt-2 text-[12.5px] text-danger">{whisper.error}</div>}
         </div>
       </div>
+      {!ready && (
+        <button className="mt-3 text-[12.5px] font-medium text-accent underline" onClick={() => void update({ transcription: { engine: 'cloud' } })}>
+          Laptop too slow? Use a cloud speech API with your own key instead
+        </button>
+      )}
     </div>
   )
 }

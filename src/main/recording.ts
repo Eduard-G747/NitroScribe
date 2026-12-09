@@ -2,13 +2,15 @@ import { execFile } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
 import { providerPreset } from '@shared/providers'
+import { cloudSpeechProblem, speechModel, speechProvider } from '@shared/speech'
 import type { Meeting, MeetingSpeaker, RecordingState, SegmentsEvent, WhisperStatus } from '@shared/types'
 import { OnlineDiarizer } from './speakers/cluster'
 import type { Embedder } from './speakers/embedder'
 import type { VoiceLibrary } from './speakers/voices'
 import type { MeetingStore } from './store/meetings'
 import type { SettingsStore } from './store/settings'
-import { TranscriptionSession, type Diarization } from './transcription/session'
+import { cloudTranscribe } from './transcription/cloud'
+import { TranscriptionSession, type Diarization, type SessionDeps } from './transcription/session'
 import { SAMPLE_RATE } from './transcription/wav'
 import { log } from './util/log'
 import type { WhisperManager } from './whisper/manager'
@@ -54,7 +56,7 @@ export class RecordingController extends EventEmitter {
   ) {
     super()
     whisper.on('status', (s: WhisperStatus) => {
-      if (this.state.status !== 'idle') this.set({ engine: ENGINE[s.server], error: s.server === 'error' ? s.error : undefined })
+      if (this.state.status !== 'idle' && !this.cloud) this.set({ engine: ENGINE[s.server], error: s.server === 'error' ? s.error : undefined })
     })
   }
 
@@ -82,8 +84,31 @@ export class RecordingController extends EventEmitter {
     return { embedder: this.embedder, diarizer: new OnlineDiarizer(speakers, this.voices.list()) }
   }
 
+  private get cloud(): boolean {
+    return this.settings.get().transcription.engine === 'cloud'
+  }
+
+  /** The function that turns a clip into text: local Whisper, or the chosen cloud speech API. */
+  private transcriber(): Pick<SessionDeps, 'transcribe' | 'perPart'> {
+    const s = this.settings.get()
+    const t = s.transcription
+    if (t.engine === 'cloud') {
+      const { provider, model } = t.cloud
+      const cfg = { provider, model, baseUrl: s.ai.providers[provider].baseUrl, apiKey: this.settings.getKey(provider) }
+      return { transcribe: (wav, params) => cloudTranscribe(wav, params, cfg), perPart: speechModel(provider, model).timestamps !== 'word' }
+    }
+    const config = { model: t.model, useGpu: t.useGpu, gpuDevice: t.gpuDevice }
+    return { transcribe: (wav, params) => this.whisper.transcribe(wav, params, config) }
+  }
+
   private assertEngine() {
-    const t = this.settings.get().transcription
+    const s = this.settings.get()
+    const t = s.transcription
+    if (t.engine === 'cloud') {
+      const problem = cloudSpeechProblem(s, !!this.settings.getKey(t.cloud.provider))
+      if (problem) throw new Error(problem)
+      return
+    }
     if (!this.whisper.isReady(t.model) && !this.whisper.isInstalling) {
       throw new Error('Local transcription is not set up yet. Open Settings → Transcription to download the speech model.')
     }
@@ -92,9 +117,9 @@ export class RecordingController extends EventEmitter {
   /** A transcription session that saves into `meetingId` and streams segments to the window. */
   private createSession(meetingId: string, meeting: Meeting, timeBaseMs: number, onProgress?: (endMs: number) => void): TranscriptionSession {
     const t = this.settings.get().transcription
-    const config = { model: t.model, useGpu: t.useGpu, gpuDevice: t.gpuDevice }
     const diarization = this.diarization(Object.values(meeting.speakers ?? {}))
-    log(`session for meeting ${meetingId}: model ${t.model}, language ${t.language}, gpu ${t.useGpu}, speakers ${diarization ? 'on' : 'off'}`)
+    const engine = t.engine === 'cloud' ? `${speechProvider(t.cloud.provider).label} ${t.cloud.model}` : `local ${t.model}`
+    log(`session for meeting ${meetingId}: ${engine}, language ${t.language}, gpu ${t.useGpu}, speakers ${diarization ? 'on' : 'off'}`)
     return new TranscriptionSession(
       {
         timeBaseMs,
@@ -103,7 +128,7 @@ export class RecordingController extends EventEmitter {
         context: meeting.transcript.slice(-6).map((s) => s.text).join(' ')
       },
       {
-        transcribe: (wav, params) => this.whisper.transcribe(wav, params, config),
+        ...this.transcriber(),
         onSegments: (added, removed) => {
           void this.meetings.applySegments(meetingId, added, removed)
           this.emitSegments({ meetingId, added, removed })
@@ -152,9 +177,10 @@ export class RecordingController extends EventEmitter {
       sessionStartedAt: now,
       priorDurationMs: meeting.durationMs,
       pendingSeconds: 0,
-      engine: 'starting',
+      engine: this.cloud ? 'ready' : 'starting',
       error: undefined
     })
+    if (this.cloud) return this.getState()
     this.whisper.ensureServer(config).catch((err: Error) => this.set({ engine: 'error', error: err.message }))
     void powerSaverActive().then((on) => {
       if (!on) return
@@ -221,6 +247,7 @@ export class RecordingController extends EventEmitter {
     const t = this.settings.get().transcription
     const progress = (endMs: number) => this.emit('fileProgress', { meetingId, progress: Math.min(0.99, endMs / Math.max(1, durationMs)) })
     this.fileJob = { meetingId, session: this.createSession(meetingId, meeting, 0, progress) }
+    if (this.cloud) return log(`file transcription started (cloud): ${Math.round(durationMs / 1000)} s of audio`)
     this.whisper.cancelIdleStop()
     this.whisper.ensureServer({ model: t.model, useGpu: t.useGpu, gpuDevice: t.gpuDevice }).catch((err: Error) => this.emit('error', err.message))
     log(`file transcription started: ${Math.round(durationMs / 1000)} s of audio`)

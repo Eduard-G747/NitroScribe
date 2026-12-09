@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { AppInfo, CalendarSnapshot } from '@shared/api'
 import { shiftWeek, weekOf } from '@shared/insights'
 import { isLocalUrl } from '@shared/net'
+import { cloudSpeechProblem } from '@shared/speech'
 import { providerPreset } from '@shared/providers'
 import type {
   ActionItem,
@@ -166,6 +167,14 @@ api.ai.onStream((e) => {
   if (list.length < 2000) list.push(e)
   streamBuffer.set(e.requestId, list)
 })
+
+/** Recording can start: the local engine and model are installed, or the cloud speech API is configured. */
+export function transcriptionReady(view: SettingsView | null, whisper: WhisperStatus | null): boolean {
+  const t = view?.settings.transcription
+  if (!view || !t) return false
+  if (t.engine === 'cloud') return !cloudSpeechProblem(view.settings, view.keys[t.cloud.provider])
+  return !!whisper?.binary && whisper.installedModels.includes(t.model)
+}
 
 export function aiReady(view: SettingsView | null): boolean {
   if (!view) return false
@@ -570,8 +579,11 @@ export const useApp = create<Store>((set, get) => {
       const id = meetingId ?? get().current?.id
       if (!id) return
       const s = get()
-      if (s.whisper && !s.whisper.installing && !s.whisper.installedModels.includes(s.view!.settings.transcription.model)) {
-        s.toast('error', 'Set up local transcription first (Settings → Transcription).')
+      const view = s.view!
+      const cloud = view.settings.transcription.engine === 'cloud'
+      if (!transcriptionReady(view, s.whisper) && (cloud || (s.whisper && !s.whisper.installing))) {
+        const problem = cloud && cloudSpeechProblem(view.settings, view.keys[view.settings.transcription.cloud.provider])
+        s.toast('error', problem || 'Set up local transcription first (Settings → Transcription).')
         s.openSettings('transcription')
         return
       }

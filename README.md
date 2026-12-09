@@ -9,6 +9,7 @@ NitroScribe transcribes your calls on your own computer, tells the people on the
 ## Features
 
 - **Accurate local transcription.** OpenAI's Whisper Large v3 runs on your NVIDIA GPU (or CPU) through [whisper.cpp](https://github.com/ggml-org/whisper.cpp). It handles 99 languages with auto-detection and works offline.
+- **Or transcribe in the cloud with your own key.** If your laptop can't run Whisper, choose OpenAI (GPT-4o Transcribe or Whisper), Groq, Mistral, or any OpenAI-compatible speech server, such as Whisper running on another computer at home, in Settings → Transcription. It can be the same provider and key you use for AI notes, or a different one. Telling speakers apart still happens on your computer.
 - **Both sides of the call.** It records your microphone plus your computer's audio, so it works with Zoom, Teams, Meet, Slack huddles and anything else. No bot joins the meeting.
 - **Speakers by name.** Everyone on the call is told apart by voice. Names come from what people say ("thanks, Sarah"), from your calendar, or from you clicking a speaker and typing their name. People you name are recognized automatically in later meetings.
 - **AI notes.** Jot rough notes during the call. Afterwards NitroScribe expands them with the details from the transcript: your words stay black and AI additions are gray. Templates cover summaries, 1:1s, stand-ups, sales calls, interviews and more, and you can write your own.

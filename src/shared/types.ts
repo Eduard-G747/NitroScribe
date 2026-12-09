@@ -1,3 +1,5 @@
+import type { SpeechProviderId } from './speech'
+
 export type Speaker = 'me' | 'them'
 
 export interface TranscriptSegment {
@@ -253,6 +255,10 @@ export interface Settings {
     notesLanguage: string
   }
   transcription: {
+    /** Where speech is turned into text: Whisper on this computer, or a cloud speech API. */
+    engine: 'local' | 'cloud'
+    /** Cloud speech API; its address and key are shared with the AI provider of the same id. */
+    cloud: { provider: SpeechProviderId; model: string }
     model: WhisperModelId
     language: string
     micDeviceId: string

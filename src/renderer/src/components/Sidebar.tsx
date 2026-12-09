@@ -2,7 +2,9 @@ import clsx from 'clsx'
 import { shiftWeek, weekOf } from '@shared/insights'
 import { CalendarDays, CalendarRange, ChevronsUpDown, Download, Home, ListChecks, Lock, MessageCircle, Users, Moon, PanelLeft, Search, Settings2, Sun, X, type LucideIcon } from 'lucide-react'
 import logo from '../assets/logo.png'
-import { useApp } from '../lib/store'
+import { useApp, transcriptionReady } from '../lib/store'
+import { hostOf } from '@shared/net'
+import { speechModel, speechProvider } from '@shared/speech'
 import { Bars, IconButton } from './ui'
 
 function NavItem({ icon: Icon, label, active, onClick, trailing }: { icon: LucideIcon; label: string; active?: boolean; onClick: () => void; trailing?: React.ReactNode }) {
@@ -55,13 +57,19 @@ function EngineCard() {
   const whisper = useApp((s) => s.whisper)
   const model = useApp((s) => s.view?.settings.transcription.model)
   const openSettings = useApp((s) => s.openSettings)
-  const ready = !!whisper?.binary && !!model && whisper.installedModels.includes(model)
-  const label = whisper?.installing ? 'Downloading…' : ready ? (whisper?.gpu ? 'GPU ready' : 'CPU ready') : 'Set up'
+  const view = useApp((s) => s.view)
+  const cloud = view?.settings.transcription.engine === 'cloud' ? view.settings.transcription.cloud : null
+  const ready = cloud ? transcriptionReady(view, whisper) : !!whisper?.binary && !!model && whisper.installedModels.includes(model)
+  const label = cloud ? (ready ? 'Ready' : 'Set up') : whisper?.installing ? 'Downloading…' : ready ? (whisper?.gpu ? 'GPU ready' : 'CPU ready') : 'Set up'
   return (
     <div className="mx-2.5 mb-2 flex items-center justify-between rounded-xl border border-edge px-3 py-2">
       <div className="min-w-0">
-        <div className="text-[12.5px] font-medium">Local Whisper</div>
-        <div className="truncate text-[11px] text-faint">Private, on this PC</div>
+        <div className="text-[12.5px] font-medium">{cloud ? 'Cloud transcription' : 'Local Whisper'}</div>
+        <div className="truncate text-[11px] text-faint">
+          {cloud
+            ? `${cloud.provider === 'custom' ? hostOf(view!.settings.ai.providers.custom.baseUrl) || 'Your server' : speechProvider(cloud.provider).label} · ${speechModel(cloud.provider, cloud.model).label}`
+            : 'Private, on this PC'}
+        </div>
       </div>
       <button
         onClick={() => openSettings('transcription')}

@@ -35,6 +35,9 @@ import { MAX_IMPORT_BYTES, meetingFromImport, previewFile, previewText } from '.
 import { fileTitle, findDate } from './import/parse'
 import { UpdateChecker } from './updates'
 import { DigestStore } from './store/digests'
+import { cloudTranscribe } from './transcription/cloud'
+import { encodeWav } from './transcription/wav'
+import { cloudSpeechProblem, speechProvider } from '@shared/speech'
 import { inWeek, shiftWeek, weekOf } from '@shared/insights'
 import { AiService } from './ai/service'
 import { CalendarService, fetchIcs, parseIcs } from './calendar'
@@ -459,7 +462,21 @@ async function main() {
   handle('settings:setKey', (provider: Parameters<SettingsStore['setKey']>[0], key: string) => settings.setKey(provider, key))
 
   handle('whisper:status', () => whisper.getStatus())
-  handle('whisper:install', (model: Parameters<WhisperManager['install']>[0]) => whisper.install(model))
+  handle('whisper:install', (model: Parameters<WhisperManager['install']>[0], voicesOnly?: boolean) => whisper.install(model, !!voicesOnly))
+  handle('transcription:test', async () => {
+    const s = settings.get()
+    const { provider, model } = s.transcription.cloud
+    const problem = cloudSpeechProblem(s, !!settings.getKey(provider))
+    if (problem) return { ok: false, message: problem }
+    // Half a second of faint noise: enough for the API to accept the file.
+    const pcm = new Int16Array(8000).map(() => Math.round((Math.random() - 0.5) * 60))
+    try {
+      await cloudTranscribe(encodeWav(pcm), { language: s.transcription.language, prompt: '' }, { provider, model, baseUrl: s.ai.providers[provider].baseUrl, apiKey: settings.getKey(provider) }, AbortSignal.timeout(30_000))
+      return { ok: true, message: `Connected: ${speechProvider(provider).label} accepted audio for ${model}.` }
+    } catch (err) {
+      return { ok: false, message: (err as Error).message }
+    }
+  })
   handle('whisper:cancel', () => whisper.cancelInstall())
   handle('whisper:deleteModel', (model: Parameters<WhisperManager['deleteModel']>[0]) => whisper.deleteModel(model))
 

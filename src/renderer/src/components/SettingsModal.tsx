@@ -27,6 +27,7 @@ import type { VoiceSummary } from '@shared/api'
 import { NOTES_LANGUAGES, TRANSCRIPTION_LANGUAGES } from '@shared/languages'
 import { hostOf, isLocalUrl } from '@shared/net'
 import { PROVIDERS, providerPreset } from '@shared/providers'
+import { SPEECH_PROVIDERS, speechProvider, type SpeechProviderId } from '@shared/speech'
 import { BUILT_IN_TEMPLATES, allTemplates } from '@shared/templates'
 import type { CalendarSource, LlmProviderId, Template } from '@shared/types'
 import { WHISPER_BINARIES, WHISPER_MODELS } from '@shared/whisperModels'
@@ -143,8 +144,37 @@ function TranscriptionTab() {
           ? 'Error'
           : 'Idle (starts when you record)'
 
+  const switchEngine = (engine: 'local' | 'cloud') => {
+    if (recording.status !== 'idle') return toast('info', 'Stop the recording first.')
+    // Going to the cloud: start with the AI-notes provider when it can also transcribe.
+    const ai = s.ai.provider as SpeechProviderId
+    const cloud =
+      engine === 'cloud' && SPEECH_PROVIDERS.some((p) => p.id === ai) && t.cloud.provider !== ai ? { provider: ai, model: speechProvider(ai).models[0]?.id ?? '' } : undefined
+    void update({ transcription: { engine, ...(cloud && { cloud }) } })
+  }
+
   return (
     <>
+      <Section title="Where transcription runs">
+        <div className="flex items-center gap-3 py-3">
+          <Segmented
+            value={t.engine}
+            onChange={switchEngine}
+            options={[
+              { value: 'local', label: 'On this computer' },
+              { value: 'cloud', label: 'Cloud API' }
+            ]}
+          />
+          <span className="text-[12.5px] text-muted">
+            {t.engine === 'local' ? 'Private and free. Needs a fairly fast computer: an NVIDIA GPU or Apple Silicon is best.' : 'Works on any laptop. Your provider bills per minute of audio.'}
+          </span>
+        </div>
+      </Section>
+
+      {t.engine === 'cloud' ? (
+        <CloudSpeechSection />
+      ) : (
+      <>
       <Section title="Local speech recognition" description="NitroScribe runs OpenAI's Whisper on this PC with whisper.cpp. Audio never leaves your computer and nothing is recorded to disk.">
         <div className="grid grid-cols-3 gap-3 py-3 text-[12.5px]">
           <div className="rounded-xl border border-edge bg-card p-3">
@@ -223,6 +253,8 @@ function TranscriptionTab() {
           </div>
         )}
       </Section>
+      </>
+      )}
 
       <Section title="Audio">
         <Field label="Spoken language" hint="Auto-detect works for 99 languages and handles multilingual calls. Picking a language is slightly faster and more accurate.">
@@ -250,15 +282,163 @@ function TranscriptionTab() {
         <Field inline label="Noise suppression on the microphone">
           <Toggle checked={t.noiseSuppression} onChange={(v) => void update({ transcription: { noiseSuppression: v } })} />
         </Field>
-        <Field inline label="Use the GPU" hint="Much faster than CPU. Turn off only if the GPU causes problems.">
-          <Toggle checked={t.useGpu} onChange={(v) => void update({ transcription: { useGpu: v } })} />
-        </Field>
+        {t.engine === 'local' && (
+          <Field inline label="Use the GPU" hint="Much faster than CPU. Turn off only if the GPU causes problems.">
+            <Toggle checked={t.useGpu} onChange={(v) => void update({ transcription: { useGpu: v } })} />
+          </Field>
+        )}
         <Field label="Custom vocabulary" hint="Names, companies, products and jargon that Whisper should spell correctly, separated by commas.">
           <TextArea rows={2} value={vocab} onChange={(e) => setVocab(e.target.value)} onBlur={() => void update({ transcription: { vocabulary: vocab } })} placeholder="e.g. NitroScribe, Kubernetes, Ana Souza, OKRs" />
         </Field>
       </Section>
       <SpeakersSection />
     </>
+  )
+}
+
+/** Cloud speech-to-text: provider, model and key (shared with the AI-notes provider of the same name). */
+export function CloudSpeechSection() {
+  const view = useApp((st) => st.view!)
+  const whisper = useApp((st) => st.whisper)
+  const recording = useApp((st) => st.recording)
+  const { updateSettings: update, toast } = useApp.getState()
+  const s = view.settings
+  const { provider, model } = s.transcription.cloud
+  const preset = speechProvider(provider)
+  const cfg = s.ai.providers[provider]
+  const keyUrl = providerPreset(provider).keyUrl
+  const [key, setKey] = useState('')
+  const [baseUrl, setBaseUrl] = useState(cfg.baseUrl)
+  const [customModel, setCustomModel] = useState(model)
+  const [testing, setTesting] = useState(false)
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null)
+  const hasKey = view.keys[provider]
+  const notesProvider = s.ai.provider === provider
+  const blocked = s.privacy.localOnly && !!cfg.baseUrl && !isLocalUrl(cfg.baseUrl)
+  const aiCanTranscribe = SPEECH_PROVIDERS.find((p) => p.id === s.ai.provider)
+
+  useEffect(() => {
+    setBaseUrl(cfg.baseUrl)
+    setCustomModel(model)
+    setKey('')
+    setResult(null)
+  }, [provider]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const pick = (id: SpeechProviderId) => void update({ transcription: { cloud: { provider: id, model: speechProvider(id).models[0]?.id ?? '' } } })
+  const saveKey = async () => {
+    await window.api.settings.setKey(provider, key.trim())
+    setKey('')
+    toast('success', `${preset.label} key saved`)
+  }
+  const test = async () => {
+    setTesting(true)
+    setResult(null)
+    if (provider === 'custom') await update({ ai: { providers: { custom: { baseUrl: baseUrl.trim() } } }, transcription: { cloud: { model: customModel.trim() } } })
+    setResult(await window.api.whisper.testCloud())
+    setTesting(false)
+  }
+
+  return (
+    <Section
+      title="Cloud transcription"
+      description="Your meeting audio is sent to the provider in short clips while you record and turned into text there. NitroScribe doesn't keep the audio; check your provider's own data policy."
+    >
+      {blocked && (
+        <div className="my-2 flex items-start gap-2.5 rounded-xl bg-accent-soft px-3.5 py-3 text-[12.5px] leading-relaxed">
+          <Lock className="mt-0.5 size-3.5 flex-none text-accent" />
+          <span className="flex-1 text-ink">
+            <span className="font-medium">Local-only mode is on</span>, so audio can't go to {hostOf(cfg.baseUrl)}. Turning it off also allows cloud AI models for notes.
+          </span>
+          <Button size="sm" onClick={() => void update({ privacy: { localOnly: false } })}>
+            Allow cloud
+          </Button>
+        </div>
+      )}
+      <Field label="Provider" hint={notesProvider ? 'The same provider and API key as your AI notes.' : undefined}>
+        <Select value={provider} disabled={recording.status !== 'idle'} onChange={(e) => pick(e.target.value as SpeechProviderId)}>
+          {SPEECH_PROVIDERS.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.label}
+              {s.ai.provider === p.id ? ' (same as AI notes)' : ''}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      {!notesProvider && aiCanTranscribe && (
+        <div className="-mt-1 pb-2 text-[12.5px] text-muted">
+          Your AI notes use {aiCanTranscribe.label}, which can transcribe too.{' '}
+          <button className="font-medium text-accent underline" onClick={() => pick(aiCanTranscribe.id)}>
+            Use {aiCanTranscribe.label} for both
+          </button>
+        </div>
+      )}
+      <Field label="Model">
+        {preset.models.length ? (
+          <Select value={model} disabled={recording.status !== 'idle'} onChange={(e) => void update({ transcription: { cloud: { model: e.target.value } } })}>
+            {preset.models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label} · {m.note}
+              </option>
+            ))}
+          </Select>
+        ) : (
+          <TextInput
+            value={customModel}
+            onChange={(e) => setCustomModel(e.target.value)}
+            onBlur={() => void update({ transcription: { cloud: { model: customModel.trim() } } })}
+            placeholder="e.g. Systran/faster-whisper-large-v3 or whisper-1"
+          />
+        )}
+      </Field>
+      {provider === 'custom' && (
+        <Field label="Server address" hint="Any OpenAI-compatible speech API: faster-whisper (speaches), LocalAI, or Whisper on another computer at home. Shared with the Custom AI provider.">
+          <TextInput
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+            onBlur={() => void update({ ai: { providers: { custom: { baseUrl: baseUrl.trim() } } } })}
+            placeholder="http://192.168.1.20:8000/v1"
+          />
+        </Field>
+      )}
+      <Field
+        label={preset.needsKey ? 'API key' : 'API key (if your server needs one)'}
+        hint={
+          <>
+            {hasKey ? `Saved, encrypted, on this computer. It's the same ${preset.label} key AI notes use.` : 'Stored encrypted on this computer (Windows DPAPI or the macOS Keychain).'}{' '}
+            {keyUrl && (
+              <button className="inline-flex items-center gap-0.5 font-medium text-accent underline" onClick={() => void window.api.app.openExternal(keyUrl)}>
+                Get a key <ExternalLink className="size-3" />
+              </button>
+            )}
+          </>
+        }
+      >
+        <div className="flex gap-2">
+          <TextInput type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={hasKey ? '•••••••••••••••• (saved)' : 'Paste your API key'} autoComplete="off" />
+          <Button disabled={!key.trim()} onClick={() => void saveKey()}>
+            Save
+          </Button>
+        </div>
+      </Field>
+      <div className="py-3">
+        <Button onClick={() => void test()} loading={testing}>
+          Test connection
+        </Button>
+        <Result result={result} />
+      </div>
+      {!whisper?.speakerModel && s.transcription.separateSpeakers && (
+        <div className="flex items-center gap-3 py-3 text-[12.5px] text-muted">
+          <span className="flex-1">Telling speakers apart still happens on this computer, with a small voice model.</span>
+          <Button
+            size="sm"
+            disabled={whisper?.installing}
+            onClick={() => void window.api.whisper.install(s.transcription.model, true).catch((e: Error) => toast('error', e.message))}
+          >
+            {whisper?.installing ? 'Downloading…' : 'Download voice model (28 MB)'}
+          </Button>
+        </div>
+      )}
+    </Section>
   )
 }
 
@@ -274,7 +454,13 @@ function SpeakersSection() {
         title="Speakers"
         description="NitroScribe tells the people on a call apart by their voices, so the transcript shows who said what. Names come from the conversation (with an AI model), from your calendar, or when you click a speaker in the transcript and type a name."
       >
-        <Field inline label="Tell speakers apart" hint={whisper?.speakerModel ? 'Uses a small voice-recognition model on this PC.' : 'The voice model (28 MB) downloads with the speech engine.'}>
+        <Field inline label="Tell speakers apart" hint={
+            whisper?.speakerModel
+              ? 'Uses a small voice-recognition model on this PC.'
+              : s.transcription.engine === 'cloud'
+                ? 'Needs a small voice model (28 MB) on this PC, even with cloud transcription.'
+                : 'The voice model (28 MB) downloads with the speech engine.'
+          }>
           <Toggle checked={s.transcription.separateSpeakers} onChange={(v) => void update({ transcription: { separateSpeakers: v } })} />
         </Field>
         <Field inline label="Let the AI work out names" hint="After a meeting, the AI reads the transcript to match voices to names (e.g. “Thanks, Sarah”). Needs an AI model.">
@@ -283,9 +469,9 @@ function SpeakersSection() {
         <Field inline label="Remember voices of people you name" hint="Recognizes them automatically in later meetings. Voiceprints never leave this computer.">
           <Toggle checked={s.transcription.rememberVoices} onChange={(v) => void update({ transcription: { rememberVoices: v } })} />
         </Field>
-        {!whisper?.speakerModel && whisper?.binary && (
+        {!whisper?.speakerModel && (whisper?.binary || s.transcription.engine === 'cloud') && (
           <div className="py-3">
-            <Button onClick={() => void window.api.whisper.install(s.transcription.model).catch((e: Error) => toast('error', e.message))} disabled={whisper.installing}>
+            <Button onClick={() => void window.api.whisper.install(s.transcription.model, s.transcription.engine === 'cloud').catch((e: Error) => toast('error', e.message))} disabled={whisper?.installing}>
               Download voice model (28 MB)
             </Button>
           </div>
@@ -714,7 +900,16 @@ function DataTab() {
         <div className="py-3">
           <div className="mb-3 text-[13.5px] font-medium">What touches the network</div>
           <ul className="space-y-3 text-[13px] leading-relaxed">
-            <PrivacyRow ok icon={Mic} title="Audio" text="Transcribed on this PC by Whisper. Never saved to disk and never sent anywhere." />
+            {s.transcription.engine === 'cloud' ? (
+              <PrivacyRow
+                ok={false}
+                icon={Mic}
+                title="Audio"
+                text={`Sent in short clips to ${hostOf(s.ai.providers[s.transcription.cloud.provider].baseUrl) || 'your speech server'} for transcription (Settings → Transcription). Never saved to disk by NitroScribe.`}
+              />
+            ) : (
+              <PrivacyRow ok icon={Mic} title="Audio" text="Transcribed on this PC by Whisper. Never saved to disk and never sent anywhere." />
+            )}
             <PrivacyRow ok icon={FileText} title="Notes, transcripts, chats and voiceprints" text="Stored only in your data folder, as plain files." />
             <PrivacyRow
               ok={aiLocal}

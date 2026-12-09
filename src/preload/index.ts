@@ -77,7 +77,8 @@ const api: NitroScribeApi = {
   },
   whisper: {
     status: () => invoke('whisper:status'),
-    install: (model) => invoke('whisper:install', model),
+    install: (model, voicesOnly) => invoke('whisper:install', model, voicesOnly),
+    testCloud: () => invoke('transcription:test'),
     cancel: () => invoke('whisper:cancel'),
     deleteModel: (model) => invoke('whisper:deleteModel', model),
     onStatus: on('whisper:status')

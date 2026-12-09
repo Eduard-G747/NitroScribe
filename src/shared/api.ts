@@ -118,7 +118,9 @@ export interface NitroScribeApi {
   }
   whisper: {
     status(): Promise<WhisperStatus>
-    install(model: WhisperModelId): Promise<void>
+    install(model: WhisperModelId, voicesOnly?: boolean): Promise<void>
+    /** Checks the cloud speech API settings with a tiny clip. */
+    testCloud(): Promise<{ ok: boolean; message: string }>
     cancel(): Promise<void>
     deleteModel(model: WhisperModelId): Promise<void>
     onStatus(cb: (status: WhisperStatus) => void): Unsubscribe

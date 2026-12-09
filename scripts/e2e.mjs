@@ -2,16 +2,24 @@
 // fixtures, local Whisper (from the benchmark folder) and an Ollama model. Screenshots go to SHOTS_DIR.
 //   node scripts/e2e.mjs [full|onboarding|install|ui]
 import { _electron as electron } from 'playwright'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
 const shots = process.env.SHOTS_DIR ?? join(tmpdir(), 'nitroscribe-shots')
 const BENCH = process.env.WHISPER_BENCH ?? join(tmpdir(), 'whisper-bench')
-const SPEAKER_MODEL = join(tmpdir(), 'spk', '3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx')
+// Without the benchmark folder, borrow the engine and models of the installed app.
+const APP_WHISPER = join(process.env.APPDATA ?? '', 'NitroScribe', 'whisper')
+const pick = (...paths) => paths.find((p) => existsSync(p)) ?? paths[0]
+const WHISPER_BIN = pick(join(BENCH, 'bin124', 'Release'), join(APP_WHISPER, 'bin'))
+const WHISPER_MODEL = pick(join(BENCH, 'ggml-large-v3-q5_0.bin'), join(APP_WHISPER, 'models', 'ggml-large-v3-q5_0.bin'))
+const SPEAKER_MODEL = pick(
+  join(tmpdir(), 'spk', '3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx'),
+  join(APP_WHISPER, 'models', '3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx')
+)
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL ?? 'llama3.2:3b-instruct-q4_K_M'
 const scenario = process.argv[2] ?? 'full'
 mkdirSync(shots, { recursive: true })
@@ -133,8 +141,8 @@ function dataDir({ onboarded, linkWhisper, calendarUrl, theme = 'light', seed = 
   const dir = mkdtempSync(join(tmpdir(), 'nitroscribe-e2e-'))
   if (linkWhisper) {
     mkdirSync(join(dir, 'whisper', 'models'), { recursive: true })
-    symlinkSync(join(BENCH, 'bin124', 'Release'), join(dir, 'whisper', 'bin'), 'junction')
-    linkSync(join(BENCH, 'ggml-large-v3-q5_0.bin'), join(dir, 'whisper', 'models', 'ggml-large-v3-q5_0.bin'))
+    symlinkSync(WHISPER_BIN, join(dir, 'whisper', 'bin'), 'junction')
+    linkSync(WHISPER_MODEL, join(dir, 'whisper', 'models', 'ggml-large-v3-q5_0.bin'))
     linkSync(SPEAKER_MODEL, join(dir, 'whisper', 'models', '3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx'))
   }
   if (seed) {
@@ -564,7 +572,55 @@ async function insights() {
   await app.close()
 }
 
-const run = { full, onboarding, install, ui, packaged, import: importing, audio, actions, insights }[scenario]
+/** Cloud transcription with no local engine: records through a local OpenAI-compatible speech server. */
+async function cloud() {
+  const whisperDir = join(process.env.APPDATA, 'NitroScribe', 'whisper')
+  const env = { ...process.env }
+  delete env.CUDA_VISIBLE_DEVICES
+  const server = spawn(join(whisperDir, 'bin', 'whisper-server.exe'), ['-m', join(whisperDir, 'models', 'ggml-large-v3-q5_0.bin'), '--port', '18235', '--inference-path', '/v1/audio/transcriptions', '-dev', '0'], {
+    cwd: join(whisperDir, 'bin'),
+    env,
+    windowsHide: true
+  })
+  try {
+    for (let i = 0; i < 240 && !(await fetch('http://127.0.0.1:18235/').then((r) => r.ok, () => false)); i++) await sleep(500)
+    const dir = dataDir({ onboarded: true, linkWhisper: false })
+    const settings = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
+    settings.ai.providers.custom = { baseUrl: 'http://127.0.0.1:18235/v1', model: '' }
+    settings.ai.autoEnhance = false
+    settings.transcription = { ...settings.transcription, engine: 'cloud', cloud: { provider: 'custom', model: 'whisper-large-v3' } }
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify(settings))
+    const wav = conversationWav()
+    const { app, win } = await launch(dir, ['--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${wav}%noloop`])
+    await win.waitForSelector('text=Cloud transcription')
+    await shot(win, 'cloud-0-home')
+    await win.click('[aria-label="Settings (Ctrl+,)"]')
+    await win.click('nav >> text=Transcription')
+    await win.waitForSelector('text=Where transcription runs')
+    await win.click('button:has-text("Test connection")')
+    await win.waitForSelector('text=/Connected|error|rejected/i', { timeout: 60_000 })
+    await shot(win, 'cloud-1-settings')
+    log('test: ' + (await win.locator('text=/Connected|error|rejected/i').first().innerText()))
+    await win.keyboard.press('Escape')
+
+    await win.click('button:has-text("New note")')
+    await win.waitForSelector('[title="Stop transcribing"]', { timeout: 30_000 })
+    await win.click('[title="Show transcript"]')
+    const t0 = Date.now()
+    await win.waitForSelector('aside.border-l >> text=/second week of November/i', { timeout: 300_000 })
+    log(`transcript reached "second week of November" after ${Math.round((Date.now() - t0) / 1000)} s`)
+    await sleep(12_000)
+    await win.click('[title="Stop transcribing"]')
+    await win.waitForSelector('text=Finishing transcript…', { state: 'detached', timeout: 180_000 })
+    await shot(win, 'cloud-2-transcript')
+    log('TRANSCRIPT PANEL:\n' + (await win.locator('aside.border-l').innerText()))
+    await app.close()
+  } finally {
+    server.kill()
+  }
+}
+
+const run = { cloud, full, onboarding, install, ui, packaged, import: importing, audio, actions, insights }[scenario]
 run()
   .then(() => log('done'))
   .catch(async (err) => {

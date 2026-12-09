@@ -180,13 +180,14 @@ export class WhisperManager extends EventEmitter {
     this.emit('status', this.getStatus())
   }
 
-  install(model: WhisperModelId): Promise<void> {
+  /** Downloads the engine, the Whisper model and the voice model; with `voicesOnly`, just the voice model (for cloud transcription). */
+  install(model: WhisperModelId, voicesOnly = false): Promise<void> {
     if (this.installing) return this.installing
     const abort = (this.abort = new AbortController())
     this.status.installing = true
     this.status.error = undefined
     this.emitStatus()
-    this.installing = this.doInstall(model, abort.signal)
+    this.installing = this.doInstall(model, abort.signal, voicesOnly)
       .catch((err: Error) => {
         this.status.error = abort.signal.aborted ? 'Download cancelled' : err.message
         throw err
@@ -205,10 +206,14 @@ export class WhisperManager extends EventEmitter {
     this.abort?.abort()
   }
 
-  private async doInstall(model: WhisperModelId, signal: AbortSignal) {
+  private async doInstall(model: WhisperModelId, signal: AbortSignal, voicesOnly: boolean) {
     const progress = (label: string) => (received: number, total: number) => {
       this.status.download = { label, received, total }
       this.emitStatus()
+    }
+    if (voicesOnly) {
+      if (!existsSync(this.speakerModelPath)) await downloadVerified(SPEAKER_MODEL, this.speakerModelPath, { signal, onProgress: progress('Voice recognition model') })
+      return
     }
     if (MAC && !this.status.binary) throw new Error('This build of NitroScribe is missing its speech engine. Download the app again.')
     if (!this.status.binary) {

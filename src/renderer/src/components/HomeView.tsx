@@ -4,7 +4,7 @@ import { useMemo, useState } from 'react'
 import type { CalendarEvent } from '@shared/types'
 import { groupBy } from '../lib/dates'
 import { useTicker } from '../lib/hooks'
-import { aiReady, useApp } from '../lib/store'
+import { aiReady, useApp, transcriptionReady } from '../lib/store'
 import { NotesList } from './NotesList'
 import { TopBar } from './TopBar'
 import { Button, Time } from './ui'
@@ -119,7 +119,8 @@ function SetupHints() {
   const view = useApp((s) => s.view)
   const whisper = useApp((s) => s.whisper)
   const openSettings = useApp((s) => s.openSettings)
-  const needsModel = whisper && !whisper.installedModels.includes(view?.settings.transcription.model ?? 'large-v3-q5_0')
+  const cloud = view?.settings.transcription.engine === 'cloud'
+  const needsModel = !!whisper && !transcriptionReady(view, whisper)
   const needsAi = !aiReady(view)
   if (!needsModel && !needsAi) return null
   return (
@@ -128,8 +129,8 @@ function SetupHints() {
         <button onClick={() => openSettings('transcription')} className="card flex w-full gap-3 p-3.5 text-left hover:bg-hover">
           <Cpu className="mt-0.5 size-4 flex-none text-accent" />
           <div>
-            <div className="text-[13px] font-medium">{whisper?.installing ? 'Downloading the speech model…' : 'Set up local transcription'}</div>
-            <div className="text-[12px] text-muted">Whisper runs on your own GPU: free and private.</div>
+            <div className="text-[13px] font-medium">{cloud ? 'Finish setting up cloud transcription' : whisper?.installing ? 'Downloading the speech model…' : 'Set up local transcription'}</div>
+            <div className="text-[12px] text-muted">{cloud ? 'Add your API key and pick a model.' : 'Whisper runs on your own GPU: free and private. Or use a cloud API.'}</div>
           </div>
         </button>
       )}

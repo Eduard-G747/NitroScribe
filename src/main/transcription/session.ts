@@ -24,6 +24,11 @@ export interface SessionOptions {
 
 export interface SessionDeps {
   transcribe: (wav: Buffer, params: TranscribeParams) => Promise<WhisperResult>
+  /**
+   * The engine returns no word timings (e.g. GPT-4o Transcribe), so each stretch of speech is sent
+   * on its own and its text is attributed to that stretch's channel and speaker.
+   */
+  perPart?: boolean
   onSegments: (added: TranscriptSegment[], removed: string[]) => void
   onPending?: (seconds: number) => void
   onError?: (message: string) => void
@@ -93,6 +98,8 @@ export class TranscriptionSession {
   private context: string
   private idleWaiters: (() => void)[] = []
   private lastPending = -1
+  /** Set once the engine turned out to return no word timings. */
+  private partsMode = false
   private diarizeChain: Promise<unknown> = Promise.resolve()
   private lastSpeaker: string | undefined
   private speakerSignature = ''
@@ -287,7 +294,12 @@ export class TranscriptionSession {
     for (let attempt = 0; ; attempt++) {
       try {
         const started = Date.now()
-        const result = await this.deps.transcribe(wav, params)
+        let result = this.deps.perPart || this.partsMode ? await this.transcribeParts(win, params) : await this.deps.transcribe(wav, params)
+        // A server without word timings can't say which stretch each word came from: send stretches separately from now on.
+        if (!this.deps.perPart && !this.partsMode && win.parts.length > 1 && result.segments.length && result.segments.every((s) => !s.words?.length)) {
+          this.partsMode = true
+          result = await this.transcribeParts(win, params)
+        }
         if (auto && result.language && result.segments.length) {
           this.detectedLanguages = [...this.detectedLanguages, result.language].slice(-3)
         }
@@ -304,6 +316,27 @@ export class TranscriptionSession {
         await sleep(delays[attempt])
       }
     }
+  }
+
+  /** One request per window part (a few at a time); each answer becomes a segment spanning that part. */
+  private async transcribeParts(win: AudioWindow, params: TranscribeParams): Promise<WhisperResult> {
+    const results: (WhisperResult | null)[] = new Array(win.parts.length).fill(null)
+    let next = 0
+    const worker = async () => {
+      while (next < win.parts.length) {
+        const i = next++
+        const p = win.parts[i]
+        if (p.length < 0.2 * SAMPLE_RATE) continue
+        results[i] = await this.deps.transcribe(encodeWav(win.audio.subarray(p.offset, p.offset + p.length)), params)
+      }
+    }
+    await Promise.all([worker(), worker(), worker()])
+    const segments = win.parts.flatMap((p, i) => {
+      const r = results[i]
+      const text = (r?.text || r?.segments.map((s) => s.text).join(' ') || '').trim()
+      return text ? [{ id: i, text, start: p.offset / SAMPLE_RATE, end: (p.offset + p.length) / SAMPLE_RATE }] : []
+    })
+    return { language: results.find((r) => r?.language)?.language, text: segments.map((s) => s.text).join(' '), segments }
   }
 
   private async handleResult(win: AudioWindow, result: WhisperResult) {

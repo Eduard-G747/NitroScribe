@@ -9,6 +9,8 @@ export function defaultSettings(): Settings {
     userName: '',
     ai: { provider: 'ollama', providers, autoEnhance: true, autoNameSpeakers: true, autoActionItems: true, notesLanguage: 'auto' },
     transcription: {
+      engine: 'local',
+      cloud: { provider: 'openai', model: 'gpt-4o-transcribe' },
       model: 'large-v3-q5_0',
       language: 'auto',
       micDeviceId: '',
@@ -43,7 +45,7 @@ export function mergeSettings(base: Settings, stored: unknown): Settings {
     ...base,
     ...s,
     ai: { ...base.ai, ...s.ai, providers },
-    transcription: { ...base.transcription, ...s.transcription },
+    transcription: { ...base.transcription, ...s.transcription, cloud: { ...base.transcription.cloud, ...s.transcription?.cloud } },
     general: { ...base.general, ...s.general },
     privacy: { ...base.privacy, ...s.privacy },
     updates: { ...base.updates, ...s.updates },
